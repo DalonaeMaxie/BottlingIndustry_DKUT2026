@@ -1,7 +1,12 @@
 ﻿using System;
+using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using UnityEngine;
-using Debug = UnityEngine.Debug; // Resolves System.Diagnostics namespace collision
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
+using Debug = UnityEngine.Debug;
 
 public class WinCCScreenReceiver : MonoBehaviour
 {
@@ -25,6 +30,11 @@ public class WinCCScreenReceiver : MonoBehaviour
     public int textureHeight = 1080;
     public ImageRotation imageRotation = ImageRotation.Auto;
 
+    [Header("WinCC Runtime Input")]
+    public bool forwardMouseClicksToRuntime = true;
+    public string runtimeProcessName = "HmiRTm";
+    public string runtimeWindowTitleContains = string.Empty;
+
     private MemoryMappedFile _mmf;
     private MemoryMappedViewAccessor _view;
     private Texture2D _screenTexture;
@@ -32,6 +42,7 @@ public class WinCCScreenReceiver : MonoBehaviour
     private int _lastFrameSequence = -1;
     private GameObject _screenOverlay;
     private Mesh _overlayMesh;
+    private MeshCollider _screenCollider;
     private Material _overlayMaterial;
 
     private const int FrameSequenceOffset = 104;
@@ -176,6 +187,8 @@ public class WinCCScreenReceiver : MonoBehaviour
         overlayRenderer.receiveShadows = false;
         overlayRenderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
         overlayRenderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+        _screenCollider = _screenOverlay.AddComponent<MeshCollider>();
+        _screenCollider.sharedMesh = _overlayMesh;
 
         Shader unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
         if (unlitShader == null)
@@ -243,6 +256,8 @@ public class WinCCScreenReceiver : MonoBehaviour
 
     void Update()
     {
+        HandleMouseClick();
+
         if (_view == null)
         {
             if (Time.frameCount % 60 == 0) ConnectSharedMemory();
@@ -271,6 +286,176 @@ public class WinCCScreenReceiver : MonoBehaviour
             Debug.LogError($"[WinCCScreenReceiver] Frame update error: {ex.Message}");
         }
     }
+
+    private void HandleMouseClick()
+    {
+        if (!forwardMouseClicksToRuntime || _screenCollider == null || !TryGetLeftMouseClick(out Vector2 mousePosition))
+            return;
+
+        Camera viewCamera = Camera.main;
+        if (viewCamera == null)
+            return;
+
+        Ray ray = viewCamera.ScreenPointToRay(mousePosition);
+        if (!Physics.Raycast(ray, out RaycastHit hit) || hit.collider != _screenCollider)
+            return;
+
+        ForwardClick(hit.textureCoord);
+    }
+
+    private static bool TryGetLeftMouseClick(out Vector2 position)
+    {
+#if ENABLE_INPUT_SYSTEM
+        Mouse mouse = Mouse.current;
+        if (mouse != null && mouse.leftButton.wasPressedThisFrame)
+        {
+            position = mouse.position.ReadValue();
+            return true;
+        }
+#elif ENABLE_LEGACY_INPUT_MANAGER
+        if (Input.GetMouseButtonDown(0))
+        {
+            position = Input.mousePosition;
+            return true;
+        }
+#endif
+        position = Vector2.zero;
+        return false;
+    }
+
+    private void ForwardClick(Vector2 textureUv)
+    {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        IntPtr runtimeWindow = FindRuntimeWindow();
+        if (runtimeWindow == IntPtr.Zero)
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Could not find a WinCC runtime window for process '{runtimeProcessName}'" +
+                (string.IsNullOrWhiteSpace(runtimeWindowTitleContains) ? "." : $" with title containing '{runtimeWindowTitleContains}'."), this);
+            return;
+        }
+
+        if (!GetClientRect(runtimeWindow, out Rect clientRect))
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Could not read the WinCC window client area (error {Marshal.GetLastWin32Error()}).", this);
+            return;
+        }
+
+        int clientWidth = clientRect.Right - clientRect.Left;
+        int clientHeight = clientRect.Bottom - clientRect.Top;
+        if (clientWidth <= 0 || clientHeight <= 0)
+        {
+            Debug.LogError("[WinCCScreenReceiver] The WinCC runtime window has an empty client area.", this);
+            return;
+        }
+
+        int x = Mathf.Clamp(Mathf.RoundToInt(textureUv.x * (clientWidth - 1)), 0, clientWidth - 1);
+        int y = Mathf.Clamp(Mathf.RoundToInt((1f - textureUv.y) * (clientHeight - 1)), 0, clientHeight - 1);
+        IntPtr coordinates = PackCoordinates(x, y);
+
+        if (!PostMessage(runtimeWindow, WmMouseMove, IntPtr.Zero, coordinates))
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Could not move the WinCC pointer (error {Marshal.GetLastWin32Error()}).", this);
+            return;
+        }
+
+        if (!PostMessage(runtimeWindow, WmLeftButtonDown, MkLeftButton, coordinates))
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Could not send a WinCC mouse-down event (error {Marshal.GetLastWin32Error()}).", this);
+            return;
+        }
+
+        if (!PostMessage(runtimeWindow, WmLeftButtonUp, IntPtr.Zero, coordinates))
+            Debug.LogError($"[WinCCScreenReceiver] Could not send a WinCC mouse-up event (error {Marshal.GetLastWin32Error()}).", this);
+#else
+        Debug.LogError("[WinCCScreenReceiver] Forwarding mouse clicks to WinCC is supported only on Windows.", this);
+#endif
+    }
+
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+    private const uint WmMouseMove = 0x0200;
+    private const uint WmLeftButtonDown = 0x0201;
+    private const uint WmLeftButtonUp = 0x0202;
+    private static readonly IntPtr MkLeftButton = new IntPtr(0x0001);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    private IntPtr FindRuntimeWindow()
+    {
+        string processName = string.IsNullOrWhiteSpace(runtimeProcessName)
+            ? string.Empty
+            : runtimeProcessName.Trim();
+        if (processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            processName = processName.Substring(0, processName.Length - 4);
+        if (string.IsNullOrEmpty(processName))
+            return IntPtr.Zero;
+
+        Process[] processes;
+        try
+        {
+            processes = Process.GetProcessesByName(processName);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Could not enumerate WinCC runtime processes: {ex.Message}", this);
+            return IntPtr.Zero;
+        }
+        catch (ArgumentException ex)
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Invalid WinCC runtime process name: {ex.Message}", this);
+            return IntPtr.Zero;
+        }
+
+        IntPtr matchingWindow = IntPtr.Zero;
+        foreach (Process process in processes)
+        {
+            try
+            {
+                if (matchingWindow != IntPtr.Zero)
+                    continue;
+
+                IntPtr window = process.MainWindowHandle;
+                if (window == IntPtr.Zero)
+                    continue;
+
+                string title = process.MainWindowTitle;
+                if (!string.IsNullOrWhiteSpace(runtimeWindowTitleContains) &&
+                    (string.IsNullOrEmpty(title) || title.IndexOf(runtimeWindowTitleContains, StringComparison.OrdinalIgnoreCase) < 0))
+                    continue;
+
+                matchingWindow = window;
+            }
+            catch (InvalidOperationException ex)
+            {
+                Debug.LogWarning($"[WinCCScreenReceiver] A WinCC process exited while locating its window: {ex.Message}", this);
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        return matchingWindow;
+    }
+
+    private static IntPtr PackCoordinates(int x, int y)
+    {
+        uint packedCoordinates = (uint)(ushort)x | ((uint)(ushort)y << 16);
+        return new IntPtr(unchecked((int)packedCoordinates));
+    }
+#endif
 
     void OnDestroy()
     {

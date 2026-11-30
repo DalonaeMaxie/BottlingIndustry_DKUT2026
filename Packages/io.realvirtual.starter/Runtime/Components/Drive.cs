@@ -960,6 +960,7 @@ namespace realvirtual
             _limitraycastnotnull = LimitRayCast != null;
             eventbeforedrivecalculation = OnBeforeDriveCalculation != null;
             eventafterdrivecalculation = OnAfterDriveCalculation != null;
+            _drivebehaviours = GetComponents<IDriveBehavior>() ?? Array.Empty<IDriveBehavior>();
             base.Awake();
         }
 
@@ -1085,11 +1086,6 @@ namespace realvirtual
             if (Application.isPlaying)
                 CurrentPosition = StartPosition;
 
-            // Init DriveBehaviours
-            _drivebehaviours = GetComponents<IDriveBehavior>();
-            if (_drivebehaviours == null)
-               _drivebehaviours = Array.Empty<IDriveBehavior>();
-            
             if (_subdrives == null)
                 _subdrives = Array.Empty<Drive>();
             

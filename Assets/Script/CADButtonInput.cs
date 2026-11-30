@@ -1,4 +1,6 @@
 ﻿using UnityEngine;
+using UnityEngine.XR.Interaction.Toolkit;
+using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using realvirtual;
 
 [RequireComponent(typeof(Collider))]
@@ -14,37 +16,71 @@ public class CADButtonInput : MonoBehaviour
 
     private bool _currentState;
     private float _releaseTime;
+    private XRSimpleInteractable _xrInteractable;
+
+    private void Awake()
+    {
+        _xrInteractable = GetComponent<XRSimpleInteractable>();
+        if (_xrInteractable == null)
+            _xrInteractable = gameObject.AddComponent<XRSimpleInteractable>();
+
+        _xrInteractable.selectEntered.AddListener(OnXRSelectEntered);
+    }
 
     private void Start()
     {
         _currentState = activeOnStart;
-        if (stateSignal != null)
-            stateSignal.SetValue(_currentState);
+        SetState(_currentState);
+
+        if (stateSignal == null)
+            Debug.LogError($"[{nameof(CADButtonInput)}] No PLC input signal is assigned to '{name}'.", this);
     }
 
     private void Update()
     {
-        if (!toggle && _currentState && Time.time >= _releaseTime)
-        {
-            _currentState = false;
-            if (stateSignal != null)
-                stateSignal.SetValue(false);
-        }
+        if (!toggle && _currentState && Time.unscaledTime >= _releaseTime)
+            SetState(false);
     }
 
     private void OnMouseDown()
     {
+        Press();
+    }
+
+    public void Press()
+    {
         if (toggle)
         {
-            _currentState = !_currentState;
+            SetState(!_currentState);
         }
         else
         {
-            _currentState = true;
-            _releaseTime = Time.time + pulseDuration;
+            SetState(true);
+            _releaseTime = Time.unscaledTime + Mathf.Max(0f, pulseDuration);
         }
+    }
 
+    private void OnXRSelectEntered(SelectEnterEventArgs args)
+    {
+        Press();
+    }
+
+    private void SetState(bool value)
+    {
+        _currentState = value;
         if (stateSignal != null)
-            stateSignal.SetValue(_currentState);
+            stateSignal.SetValue(value);
+    }
+
+    private void OnDisable()
+    {
+        if (!toggle && _currentState)
+            SetState(false);
+    }
+
+    private void OnDestroy()
+    {
+        if (_xrInteractable != null)
+            _xrInteractable.selectEntered.RemoveListener(OnXRSelectEntered);
     }
 }
