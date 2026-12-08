@@ -132,10 +132,10 @@ namespace realvirtual
 
         static CustomHierarchyView()
         {
-            EditorApplication.hierarchyWindowItemByEntityIdOnGUI += hierarchyWindowItemByEntityIdOnGUI;
+            EditorApplication.hierarchyWindowItemByEntityIdOnGUI += HierarchyWindowItemOnGUI;
         }
 
-        static void hierarchyWindowItemByEntityIdOnGUI(EntityId instanceID, Rect selectionRect)
+        static void HierarchyWindowItemOnGUI(EntityId entityId, Rect selectionRect)
         {
             // Block hotkeys when any text field has input focus
             if (EditorGUIUtility.editingTextField)

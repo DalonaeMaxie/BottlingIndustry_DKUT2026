@@ -38,12 +38,12 @@ namespace realvirtual
         /// <summary>
         /// Delegate type for professional package to draw additional hierarchy icons.
         /// </summary>
-        /// <param name="instanceId">The instance ID of the hierarchy item</param>
+        /// <param name="entityId">The entity ID of the hierarchy item</param>
         /// <param name="selectionRect">The selection rect for drawing</param>
         /// <param name="target">The target GameObject</param>
         /// <param name="behaviors">Array of realvirtualBehavior components on the target</param>
         /// <param name="curpos">Current position offset (ref to allow modification)</param>
-        public delegate void DrawProfessionalIconsDelegate(int instanceId, Rect selectionRect, GameObject target, realvirtualBehavior[] behaviors, ref float curpos);
+        public delegate void DrawProfessionalIconsDelegate(EntityId entityId, Rect selectionRect, GameObject target, realvirtualBehavior[] behaviors, ref float curpos);
 
         /// <summary>
         /// Hook for professional package to draw additional hierarchy icons (e.g., CAD status).
@@ -448,19 +448,18 @@ namespace realvirtual
             return null;
         }
        
-        private static void DrawHierarchyItem(UnityEngine.EntityId instanceID, Rect selectionRect)
+        private static void DrawHierarchyItem(EntityId instanceId, Rect selectionRect)
         {
             Color fontColor = Color.blue;
             Color backgroundColor = new Color(.76f, .76f, .76f);
-            int id = instanceID.GetHashCode();
             Signal _signal = null;
-            BaseDrive _drive = null;
-            Behaviour _behaviour = null;
+            BaseDrive _drive = null;;
+            Behaviour _behaviour = null;;
             InterfaceBaseClass _interface2 = null; ;
             BaseSource _source = null;
             BaseSensor _sensor = null;
             ControlLogic _controllogic = null; ;
-            BaseGrip _grip = null;;
+            BaseGrip _grip = null; ;
             BaseTransportSurface _tansport = null;;
             Group group = null;;
             Kinematic kinematic = null;
@@ -481,10 +480,7 @@ namespace realvirtual
             if (icondrive == null)
                 return;
 
-#pragma warning disable CS0618 // InstanceIDToObject is obsolete - no documented replacement for int instanceId
-            GameObject target = EditorUtility.EntityIdToObject(instanceID.GetHashCode()) as GameObject;
-#pragma warning restore CS0618
-
+            GameObject target = EditorUtility.EntityIdToObject(instanceId) as GameObject;
 
             if (target == null)
                 return;
@@ -530,7 +526,8 @@ namespace realvirtual
             curpos += size;
 
             // Allow professional package to draw additional icons (e.g., CAD status)
-            OnDrawProfessionalIcons?.Invoke(instanceID.GetHashCode(), selectionRect, target, behaviors, ref curpos);
+            OnDrawProfessionalIcons?.Invoke(instanceId, selectionRect, target, behaviors, ref curpos);
+
             Rect sensorrect = new Rect();
             sensorrect.center = new Vector2(0,0);
             Rect unforcrect = new Rect();
