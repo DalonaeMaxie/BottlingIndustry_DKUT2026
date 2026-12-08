@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
@@ -10,17 +9,20 @@ using UnityEngine.EventSystems;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
+#if UNITY_XR_INTERACTION_TOOLKIT
+using UnityEngine.XR.Interaction.Toolkit;
+using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
+#endif
 using Debug = UnityEngine.Debug;
 
 /// <summary>
-/// Receives live WinCC HMI screen frames from Windows shared memory, renders them onto a 3D panel mesh,
-/// and forwards physically mapped mouse clicks from the Unity 3D surface to the running WinCC Runtime window.
+/// Receives live WinCC HMI frames from shared memory, renders them onto a 3D panel mesh,
+/// and forwards hardware-level clicks and long presses from both Desktop Mouse and
+/// XR Interaction Toolkit (Ray & Poke) to WinCC Runtime without popping WinCC over Unity.
 /// </summary>
 public class WinCCScreenReceiver : MonoBehaviour
 {
-    /// <summary>
-    /// Optional texture-space rotation applied to align the incoming frame with the physical 3D panel orientation.
-    /// </summary>
     public enum ImageRotation
     {
         Auto,
@@ -47,32 +49,28 @@ public class WinCCScreenReceiver : MonoBehaviour
     public ImageRotation imageRotation = ImageRotation.HalfTurn;
 
     [Header("WinCC Runtime Input")]
-    [Tooltip("Enable forwarding left mouse clicks on the 3D display surface to the WinCC window.")]
+    [Tooltip("Enable forwarding desktop mouse and XR clicks/long-presses on the 3D panel to WinCC.")]
     public bool forwardMouseClicksToRuntime = true;
-    [Tooltip("Process name of the WinCC runtime window that receives clicks (e.g., HmiRTm or WinCCViewerRT).")]
+    [Tooltip("Automatically attach an XRSimpleInteractable to the 3D screen for VR ray and poke clicks.")]
+    public bool enableXrInteraction = true;
+    [Tooltip("Process name of the WinCC runtime window that receives input (e.g., HmiRTm).")]
     public string runtimeProcessName = "HmiRTm";
-    [Tooltip("Optional window title substring used to select the exact runtime window when multiple exist.")]
+    [Tooltip("Optional window title substring used to select the exact runtime window.")]
     public string runtimeWindowTitleContains = string.Empty;
-    [Tooltip("Prevent 3D screen clicks when the cursor is hovering over a Unity 2D UI element.")]
+    [Tooltip("Prevent desktop 3D screen clicks when the cursor is hovering over a Unity UI element.")]
     public bool blockClicksThroughUnityUI = true;
-    [Tooltip("Spawn a brief cyan sphere marker on the 3D panel where a click raycast hits.")]
-    public bool showClickMarker = true;
 
-    [Header("HMI Viewport Calibration (Bezel Margins)")]
-    [Tooltip("Normalized X where the active HMI screen starts inside the WinCC window (0 = far left).")]
+    [Header("HMI Alignment & Offset Calibration")]
+    [Tooltip("Enable if the shared-memory capture includes the WinCC title bar.")]
+    public bool captureIncludesTitleBar = true;
+    [Range(-0.15f, 0.15f)] public float fineOffsetX = 0f;
+    [Range(-0.15f, 0.15f)] public float fineOffsetY = 0f;
     [Range(0f, 0.5f)] public float hmiLeftMargin = 0f;
-    [Tooltip("Normalized X where the active HMI screen ends inside the WinCC window (1 = far right).")]
     [Range(0.5f, 1f)] public float hmiRightMargin = 1f;
-    [Tooltip("Normalized Y where the active HMI screen starts from the top of the WinCC window (0 = top).")]
     [Range(0f, 0.5f)] public float hmiTopMargin = 0f;
-    [Tooltip("Normalized Y where the active HMI screen ends toward the bottom of the WinCC window (1 = bottom).")]
     [Range(0.5f, 1f)] public float hmiBottomMargin = 1f;
-    [Tooltip("Flip horizontal click mapping left-to-right if needed.")]
     public bool invertHorizontalAxis = false;
-    [Tooltip("Flip vertical click mapping top-to-bottom if needed.")]
     public bool invertVerticalAxis = false;
-    [Tooltip("Duration in seconds to hold the left mouse button down so WinCC Runtime polls and registers the press.")]
-    [Range(0.01f, 0.25f)] public float clickHoldDuration = 0.05f;
 
     // Shared memory and texture streaming resources
     private MemoryMappedFile _mmf;
@@ -88,26 +86,27 @@ public class WinCCScreenReceiver : MonoBehaviour
     private Material _overlayMaterial;
     private float _appliedRotation;
 
-    // Physical panel bounds in local space (used so click coordinates stay true regardless of UV rotation)
+    // Physical panel bounds in local space (ensures click coordinates stay accurate regardless of UV rotation)
     private Vector3 _panelLocalCenter;
     private Vector3 _panelLocalRightAxis;
     private Vector3 _panelLocalUpAxis;
     private float _panelLocalHalfWidth;
     private float _panelLocalHalfHeight;
 
-    // Visual feedback marker and click-injection state guard
-    private GameObject _clickMarker;
-    private float _clickMarkerTimer;
-    private bool _isInjectingClick;
+    // Active press state and native window that receives the corresponding mouse-up.
+    private bool _isHoldingPress;
+    private bool _isXrHoldingPress;
+    private IntPtr _pressedInputWindow;
+    private IntPtr _lastInputCoordinates;
+
+#if UNITY_XR_INTERACTION_TOOLKIT
+    private XRSimpleInteractable _xrInteractable;
+#endif
 
     // Shared-memory header byte offsets defined by the external WinCC frame producer
     private const int FrameSequenceOffset = 104;
     private const int FrameDataOffset = 256;
 
-    /// <summary>
-    /// Initializes the frame texture, constructs the fitted 3D overlay mesh and collider,
-    /// and attempts the initial connection to shared memory.
-    /// </summary>
     private void Start()
     {
         if (screenRenderer == null)
@@ -120,7 +119,6 @@ public class WinCCScreenReceiver : MonoBehaviour
             return;
         }
 
-        // Allocate a BGRA32 texture matching standard Windows screen capture buffers
         _screenTexture = new Texture2D(textureWidth, textureHeight, TextureFormat.BGRA32, false)
         {
             filterMode = FilterMode.Bilinear,
@@ -136,10 +134,6 @@ public class WinCCScreenReceiver : MonoBehaviour
         ConnectSharedMemory();
     }
 
-    /// <summary>
-    /// Measures the target panel's local mesh bounds, determines its front-facing plane,
-    /// and generates an unlit overlay quad with a matching MeshCollider.
-    /// </summary>
     private void ConfigureScreenSurface()
     {
         MeshFilter meshFilter = screenRenderer.GetComponent<MeshFilter>();
@@ -153,7 +147,6 @@ public class WinCCScreenReceiver : MonoBehaviour
         Vector3 size = bounds.size;
         Transform panelTransform = screenRenderer.transform;
 
-        // Calculate world-space dimensions along each local axis to identify the thin (normal) axis
         float[] worldSizes = new float[3];
         for (int axis = 0; axis < 3; axis++)
             worldSizes[axis] = AxisComponent(size, axis) * panelTransform.TransformVector(AxisVector(axis)).magnitude;
@@ -165,7 +158,6 @@ public class WinCCScreenReceiver : MonoBehaviour
                 normalAxis = axis;
         }
 
-        // Identify which of the two remaining axes corresponds to vertical (up) vs. horizontal (right)
         int firstPlaneAxis = (normalAxis + 1) % 3;
         int secondPlaneAxis = (normalAxis + 2) % 3;
         Vector3 firstDirection = panelTransform.TransformVector(AxisVector(firstPlaneAxis)).normalized;
@@ -175,7 +167,6 @@ public class WinCCScreenReceiver : MonoBehaviour
             : secondPlaneAxis;
         int horizontalAxis = verticalAxis == firstPlaneAxis ? secondPlaneAxis : firstPlaneAxis;
 
-        // Determine axis orientation signs relative to the expected viewer orientation
         Vector3 horizontalDirection = panelTransform.TransformVector(AxisVector(horizontalAxis)).normalized;
         Vector3 verticalDirection = panelTransform.TransformVector(AxisVector(verticalAxis)).normalized;
         Vector3 planeNormal = Vector3.Cross(horizontalDirection, verticalDirection).normalized;
@@ -198,7 +189,6 @@ public class WinCCScreenReceiver : MonoBehaviour
         float localWidth = panelWidth / panelTransform.TransformVector(AxisVector(horizontalAxis)).magnitude;
         float localHeight = panelHeight / panelTransform.TransformVector(AxisVector(verticalAxis)).magnitude;
 
-        // Offset the overlay slightly in front of the panel surface (2mm) to prevent Z-fighting
         Vector3 localCenter = bounds.center;
         Vector3 worldAxisNormal = panelTransform.TransformVector(AxisVector(normalAxis)).normalized;
         Vector3 worldCenter = panelTransform.TransformPoint(bounds.center);
@@ -209,11 +199,9 @@ public class WinCCScreenReceiver : MonoBehaviour
         float faceSign = Vector3.Dot(worldAxisNormal, viewDirection) >= 0f ? 1f : -1f;
         localCenter[normalAxis] += faceSign * (AxisComponent(size, normalAxis) * 0.5f + 0.002f);
 
-        // Build the four corner vertices of the display quad
         Vector3 horizontal = AxisVector(horizontalAxis) * horizontalSign * (localWidth * 0.5f);
         Vector3 vertical = AxisVector(verticalAxis) * verticalSign * (localHeight * 0.5f);
 
-        // Store the physical 3D bounds so click mapping is independent of UV rotation
         _panelLocalCenter = localCenter;
         _panelLocalRightAxis = horizontal.normalized;
         _panelLocalUpAxis = vertical.normalized;
@@ -228,7 +216,6 @@ public class WinCCScreenReceiver : MonoBehaviour
             localCenter - horizontal + vertical
         };
 
-        // Apply configured texture rotation to the UV coordinates for rendering
         Vector2[] uvs = { Vector2.zero, Vector2.right, Vector2.one, Vector2.up };
         for (int i = 0; i < uvs.Length; i++)
         {
@@ -242,7 +229,6 @@ public class WinCCScreenReceiver : MonoBehaviour
             uvs[i] = uv;
         }
 
-        // Construct the runtime mesh and ensure triangle winding faces the viewer
         _overlayMesh = new Mesh { name = "WinCC Screen Overlay" };
         _overlayMesh.vertices = vertices;
         _overlayMesh.uv = uvs;
@@ -253,7 +239,6 @@ public class WinCCScreenReceiver : MonoBehaviour
         _overlayMesh.RecalculateBounds();
         _overlayMesh.RecalculateNormals();
 
-        // Create the child overlay GameObject with MeshRenderer and MeshCollider
         _screenOverlay = new GameObject("WinCC Screen Overlay");
         _screenOverlay.transform.SetParent(panelTransform, false);
         _screenOverlay.AddComponent<MeshFilter>().sharedMesh = _overlayMesh;
@@ -267,7 +252,6 @@ public class WinCCScreenReceiver : MonoBehaviour
         _screenCollider = _screenOverlay.AddComponent<MeshCollider>();
         _screenCollider.sharedMesh = _overlayMesh;
 
-        // Assign an unlit shader so the HMI screen remains crisp and unaffected by scene lighting
         Shader unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
         if (unlitShader == null)
             unlitShader = Shader.Find("Unlit/Texture");
@@ -278,11 +262,90 @@ public class WinCCScreenReceiver : MonoBehaviour
             _overlayMaterial.color = Color.white;
             overlayRenderer.sharedMaterial = _overlayMaterial;
         }
+
+        ConfigureXrInteractable();
     }
 
     /// <summary>
-    /// Resolves automatic 90-degree rotation for portrait panels or returns the explicit rotation index.
+    /// Attaches an XRSimpleInteractable to the overlay mesh so both XR Ray Interactors
+    /// and XR Poke Interactors can trigger WinCC presses and holds natively.
     /// </summary>
+    private void ConfigureXrInteractable()
+    {
+#if UNITY_XR_INTERACTION_TOOLKIT
+        if (!enableXrInteraction || _screenOverlay == null)
+            return;
+
+        _xrInteractable = _screenOverlay.AddComponent<XRSimpleInteractable>();
+        _xrInteractable.colliders.Add(_screenCollider);
+        _xrInteractable.selectEntered.AddListener(HandleXrSelectEntered);
+        _xrInteractable.selectExited.AddListener(HandleXrSelectExited);
+#endif
+    }
+
+#if UNITY_XR_INTERACTION_TOOLKIT
+    private void HandleXrSelectEntered(SelectEnterEventArgs args)
+    {
+        if (!forwardMouseClicksToRuntime || !enableXrInteraction)
+            return;
+
+        Vector3 hitWorldPoint = _screenOverlay.transform.position;
+
+        // 1. Check if interactor is an XRRayInteractor and extract exact raycast hit point
+        if (args.interactorObject is XRRayInteractor rayInteractor &&
+            rayInteractor.TryGetCurrent3DRaycastHit(out RaycastHit rayHit))
+        {
+            hitWorldPoint = rayHit.point;
+        }
+        // 2. Fallback for XRPokeInteractor or direct collider interactor: project attach transform onto screen plane
+        else if (args.interactorObject != null)
+        {
+            Transform attachTransform = args.interactorObject.GetAttachTransform(_xrInteractable);
+            hitWorldPoint = _screenCollider.ClosestPoint(attachTransform.position);
+        }
+
+        OnXrPressDown(hitWorldPoint);
+    }
+
+    private void HandleXrSelectExited(SelectExitEventArgs args)
+    {
+        if (_isXrHoldingPress)
+            OnXrPressUp();
+    }
+#endif
+
+    /// <summary>
+    /// Public XR entry point: converts a 3D world-space hit point on the HMI screen into
+    /// normalized screen coordinates and begins a hardware press/hold on WinCC.
+    /// </summary>
+    public void OnXrPressDown(Vector3 worldHitPoint)
+    {
+        if (!forwardMouseClicksToRuntime || _isHoldingPress)
+            return;
+
+        if (TryWorldPointToNormalized(worldHitPoint, out Vector2 topLeftNorm))
+        {
+            _isXrHoldingPress = true;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            BeginHardwarePress(topLeftNorm);
+#endif
+        }
+    }
+
+    /// <summary>
+    /// Public XR entry point: releases an active press/hold triggered from VR.
+    /// </summary>
+    public void OnXrPressUp()
+    {
+        if (!_isHoldingPress)
+            return;
+
+        _isXrHoldingPress = false;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        ReleaseHardwarePress();
+#endif
+    }
+
     private float ResolveRotation(float panelAspect)
     {
         if (imageRotation == ImageRotation.Auto)
@@ -297,15 +360,9 @@ public class WinCCScreenReceiver : MonoBehaviour
         }
     }
 
-    /// <summary>Returns the unit direction vector for local axis index 0 (X), 1 (Y), or 2 (Z).</summary>
     private static Vector3 AxisVector(int axis) => axis == 0 ? Vector3.right : (axis == 1 ? Vector3.up : Vector3.forward);
-
-    /// <summary>Reads the component value for local axis index 0 (X), 1 (Y), or 2 (Z).</summary>
     private static float AxisComponent(Vector3 value, int axis) => axis == 0 ? value.x : (axis == 1 ? value.y : value.z);
 
-    /// <summary>
-    /// Opens the existing named shared-memory block created by the WinCC frame producer.
-    /// </summary>
     private void ConnectSharedMemory()
     {
         try
@@ -316,17 +373,13 @@ public class WinCCScreenReceiver : MonoBehaviour
         }
         catch
         {
-            // Producer may not have started yet; Update() retries once per second
+            // Auto-retry in Update
         }
     }
 
-    /// <summary>
-    /// Processes mouse clicks on the 3D screen, updates the click marker, and copies new frames from shared memory.
-    /// </summary>
     private void Update()
     {
-        HandleMouseInput();
-        UpdateClickMarker();
+        HandlePointerInput();
 
         if (_view == null)
         {
@@ -336,7 +389,6 @@ public class WinCCScreenReceiver : MonoBehaviour
 
         try
         {
-            // Status byte 3 indicates ready; odd sequence numbers indicate the producer is mid-write
             byte status = _view.ReadByte(64);
             int sequenceBefore = _view.ReadInt32(FrameSequenceOffset);
             if (status != 3 || (sequenceBefore & 1) != 0 || sequenceBefore == _lastFrameSequence)
@@ -344,7 +396,6 @@ public class WinCCScreenReceiver : MonoBehaviour
 
             _view.ReadArray(FrameDataOffset, _pixelBuffer, 0, _pixelBuffer.Length);
 
-            // Re-verify sequence number after reading to ensure no torn frame occurred during copy
             int sequenceAfter = _view.ReadInt32(FrameSequenceOffset);
             if (sequenceBefore != sequenceAfter || (sequenceAfter & 1) != 0)
                 return;
@@ -359,9 +410,88 @@ public class WinCCScreenReceiver : MonoBehaviour
         }
     }
 
+    private void HandlePointerInput()
+    {
+        // Do not let desktop mouse polling cancel an active VR trigger/poke hold
+        if (_isXrHoldingPress)
+            return;
+
+        if (!TryGetLeftMouseState(out Vector2 mousePosition, out bool pressed, out bool released))
+        {
+            if (_isHoldingPress)
+                ReleaseHardwarePress();
+            return;
+        }
+
+        if (!forwardMouseClicksToRuntime)
+        {
+            if (_isHoldingPress)
+                ReleaseHardwarePress();
+            return;
+        }
+
+        bool overUi = blockClicksThroughUnityUI &&
+                      EventSystem.current != null &&
+                      EventSystem.current.IsPointerOverGameObject();
+
+        if (pressed && !overUi && !_isHoldingPress)
+        {
+            if (TryGetScreenHit(mousePosition, out Vector2 topLeftNorm))
+            {
+                BeginHardwarePress(topLeftNorm);
+            }
+        }
+
+        if (_isHoldingPress && released)
+        {
+            ReleaseHardwarePress();
+        }
+    }
+
+    private bool TryGetScreenHit(Vector2 mousePosition, out Vector2 topLeftNormalized)
+    {
+        topLeftNormalized = Vector2.zero;
+        Camera viewCamera = GetActiveCamera();
+        if (_screenCollider == null || viewCamera == null)
+            return false;
+
+        Ray ray = viewCamera.ScreenPointToRay(mousePosition);
+        bool hitFound = _screenCollider.Raycast(ray, out RaycastHit hit, viewCamera.farClipPlane);
+
+        if (!hitFound && !Physics.queriesHitBackfaces)
+        {
+            Physics.queriesHitBackfaces = true;
+            hitFound = _screenCollider.Raycast(ray, out hit, viewCamera.farClipPlane);
+            Physics.queriesHitBackfaces = false;
+        }
+
+        if (!hitFound)
+            return false;
+
+        return TryWorldPointToNormalized(hit.point, out topLeftNormalized);
+    }
+
     /// <summary>
-    /// Returns the active MainCamera, or falls back to the first enabled camera in the scene.
+    /// Converts any 3D world-space hit point on the HMI display into normalized top-left coordinates (0..1).
+    /// Shared by both Desktop camera raycasting and VR XR Ray/Poke interactors.
     /// </summary>
+    private bool TryWorldPointToNormalized(Vector3 worldPoint, out Vector2 topLeftNormalized)
+    {
+        topLeftNormalized = Vector2.zero;
+        if (screenRenderer == null || _panelLocalHalfWidth <= 0f || _panelLocalHalfHeight <= 0f)
+            return false;
+
+        Vector3 localHit = screenRenderer.transform.InverseTransformPoint(worldPoint) - _panelLocalCenter;
+        float normFromLeft = Mathf.Clamp01((Vector3.Dot(localHit, _panelLocalRightAxis) / _panelLocalHalfWidth) * 0.5f + 0.5f);
+        float normFromBottom = Mathf.Clamp01((Vector3.Dot(localHit, _panelLocalUpAxis) / _panelLocalHalfHeight) * 0.5f + 0.5f);
+
+        float u = invertHorizontalAxis ? (1f - normFromLeft) : normFromLeft;
+        float v = invertVerticalAxis ? normFromBottom : (1f - normFromBottom);
+
+        topLeftNormalized = new Vector2(u, v);
+        return true;
+    }
+
     private Camera GetActiveCamera()
     {
         if (Camera.main != null && Camera.main.isActiveAndEnabled)
@@ -375,198 +505,114 @@ public class WinCCScreenReceiver : MonoBehaviour
         return null;
     }
 
-    /// <summary>
-    /// Detects left mouse clicks, performs a 3D raycast against the screen overlay,
-    /// and starts the calibrated click-injection coroutine if hit.
-    /// </summary>
-    private void HandleMouseInput()
-    {
-        if (_isInjectingClick || !TryGetLeftMousePressed(out Vector2 mousePosition))
-            return;
-
-        bool overUi = blockClicksThroughUnityUI &&
-                      EventSystem.current != null &&
-                      EventSystem.current.IsPointerOverGameObject();
-
-        if (forwardMouseClicksToRuntime && !overUi)
-        {
-            if (TryGetScreenHit(mousePosition, out Vector2 topLeftNormalized, out Vector3 worldHitPoint))
-            {
-                SpawnClickMarker(worldHitPoint);
-                StartCoroutine(InjectClickRoutine(topLeftNormalized));
-            }
-        }
-    }
-
-    /// <summary>
-    /// Casts a ray onto the 3D HMI MeshCollider and computes normalized screen coordinates
-    /// (0,0 = top-left, 1,1 = bottom-right) directly from the 3D physical hit point on the panel,
-    /// completely independent of UV rotation.
-    /// </summary>
-    private bool TryGetScreenHit(Vector2 mousePosition, out Vector2 topLeftNormalized, out Vector3 worldPoint)
-    {
-        topLeftNormalized = Vector2.zero;
-        worldPoint = Vector3.zero;
-        Camera viewCamera = GetActiveCamera();
-        if (_screenCollider == null || viewCamera == null || _panelLocalHalfWidth <= 0f || _panelLocalHalfHeight <= 0f)
-            return false;
-
-        Ray ray = viewCamera.ScreenPointToRay(mousePosition);
-        bool hitFound = _screenCollider.Raycast(ray, out RaycastHit hit, viewCamera.farClipPlane);
-
-        // Fallback to backface raycast if camera angle or winding caused a front-face miss
-        if (!hitFound && !Physics.queriesHitBackfaces)
-        {
-            Physics.queriesHitBackfaces = true;
-            hitFound = _screenCollider.Raycast(ray, out hit, viewCamera.farClipPlane);
-            Physics.queriesHitBackfaces = false;
-        }
-
-        if (!hitFound)
-            return false;
-
-        worldPoint = hit.point;
-
-        // Project the 3D hit point onto the panel's physical right and up axes in local space
-        Vector3 localHit = screenRenderer.transform.InverseTransformPoint(hit.point) - _panelLocalCenter;
-        float normFromLeft = Mathf.Clamp01((Vector3.Dot(localHit, _panelLocalRightAxis) / _panelLocalHalfWidth) * 0.5f + 0.5f);
-        float normFromBottom = Mathf.Clamp01((Vector3.Dot(localHit, _panelLocalUpAxis) / _panelLocalHalfHeight) * 0.5f + 0.5f);
-
-        // Convert to Windows client space where (0,0) is top-left and (1,1) is bottom-right
-        float u = invertHorizontalAxis ? (1f - normFromLeft) : normFromLeft;
-        float v = invertVerticalAxis ? normFromBottom : (1f - normFromBottom);
-
-        topLeftNormalized = new Vector2(u, v);
-        return true;
-    }
-
-    /// <summary>
-    /// Displays a temporary cyan indicator sphere at the 3D raycast intersection point on the screen.
-    /// </summary>
-    private void SpawnClickMarker(Vector3 worldPosition)
-    {
-        if (!showClickMarker) return;
-
-        if (_clickMarker == null)
-        {
-            _clickMarker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            _clickMarker.name = "HMI_ClickMarker";
-            Destroy(_clickMarker.GetComponent<Collider>());
-            Renderer r = _clickMarker.GetComponent<Renderer>();
-            Shader s = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
-            if (s != null)
-            {
-                r.material = new Material(s) { color = new Color(0.1f, 0.9f, 1f, 0.9f) };
-            }
-        }
-
-        _clickMarker.transform.position = worldPosition;
-        _clickMarker.transform.localScale = Vector3.one * 0.025f;
-        _clickMarker.SetActive(true);
-        _clickMarkerTimer = 0.25f;
-    }
-
-    /// <summary>
-    /// Hides the visual click marker once its display timer expires.
-    /// </summary>
-    private void UpdateClickMarker()
-    {
-        if (_clickMarker != null && _clickMarker.activeSelf)
-        {
-            _clickMarkerTimer -= Time.deltaTime;
-            if (_clickMarkerTimer <= 0f)
-                _clickMarker.SetActive(false);
-        }
-    }
-
-    /// <summary>
-    /// Reads left-button press state and cursor position across both Unity's New Input System and Legacy Input Manager.
-    /// </summary>
-    private static bool TryGetLeftMousePressed(out Vector2 position)
+    private static bool TryGetLeftMouseState(out Vector2 position, out bool pressed, out bool released)
     {
 #if ENABLE_INPUT_SYSTEM
         Mouse mouse = Mouse.current;
         if (mouse != null)
         {
             position = mouse.position.ReadValue();
-            return mouse.leftButton.wasPressedThisFrame;
+            pressed = mouse.leftButton.wasPressedThisFrame;
+            released = mouse.leftButton.wasReleasedThisFrame;
+            return true;
         }
 #elif ENABLE_LEGACY_INPUT_MANAGER
         position = Input.mousePosition;
-        return Input.GetMouseButtonDown(0);
+        pressed = Input.GetMouseButtonDown(0);
+        released = Input.GetMouseButtonUp(0);
+        return true;
 #endif
         position = Vector2.zero;
+        pressed = false;
+        released = false;
         return false;
     }
 
-    /// <summary>
-    /// Briefly brings the WinCC Runtime window to the foreground, moves the OS cursor to the mapped pixel,
-    /// holds a left click for clickHoldDuration so WinCC polls it, and restores cursor and Unity focus.
-    /// </summary>
-    private IEnumerator InjectClickRoutine(Vector2 topLeftNormalized)
-    {
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
-        _isInjectingClick = true;
-
+    private void BeginHardwarePress(Vector2 topLeftNormalized)
+    {
         IntPtr runtimeWindow = FindBestRuntimeWindow();
         if (runtimeWindow == IntPtr.Zero)
         {
-            Debug.LogWarning($"[WinCCScreenReceiver] No visible '{runtimeProcessName}' window found. Keep WinCC Runtime open (not minimized).", this);
-            _isInjectingClick = false;
-            yield break;
+            Debug.LogWarning($"[WinCCScreenReceiver] No visible '{runtimeProcessName}' window found.", this);
+            _isXrHoldingPress = false;
+            return;
         }
 
-        if (!TryMapNormalizedToRuntimeScreenPoint(runtimeWindow, topLeftNormalized, out POINT targetPt))
+        if (!TryMapToDesktopScreenPoint(runtimeWindow, topLeftNormalized, out POINT screenPoint))
         {
-            _isInjectingClick = false;
-            yield break;
+            _isXrHoldingPress = false;
+            return;
         }
 
-        // Save Unity's window handle and current cursor position so we can restore them afterward
-        IntPtr unityWindow = GetForegroundWindow();
-        GetCursorPos(out POINT originalCursor);
+        IntPtr inputWindow = FindInputWindowAtPoint(runtimeWindow, screenPoint);
+        if (inputWindow == IntPtr.Zero || !TryMapScreenPointToClient(inputWindow, screenPoint, out POINT clientPoint))
+        {
+            Debug.LogWarning("[WinCCScreenReceiver] Could not map the HMI hit to a WinCC input window.", this);
+            _isXrHoldingPress = false;
+            return;
+        }
 
-        // Focus WinCC, position the cursor, and hold the click long enough for WinCC's scan cycle
-        ForceFocusWindow(runtimeWindow);
-        SetCursorPos(targetPt.X, targetPt.Y);
-        yield return new WaitForSecondsRealtime(0.02f);
+        IntPtr coordinates = PackCoordinates(clientPoint.X, clientPoint.Y);
+        if (!PostMessage(inputWindow, WmMouseMove, IntPtr.Zero, coordinates))
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Could not move the WinCC pointer (error {Marshal.GetLastWin32Error()}).", this);
+            _isXrHoldingPress = false;
+            return;
+        }
 
-        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-        yield return new WaitForSecondsRealtime(clickHoldDuration);
-        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+        if (!PostMessage(inputWindow, WmLeftButtonDown, MkLeftButton, coordinates))
+        {
+            Debug.LogError($"[WinCCScreenReceiver] Could not send a WinCC mouse-down event (error {Marshal.GetLastWin32Error()}).", this);
+            _isXrHoldingPress = false;
+            return;
+        }
 
-        // Return cursor and window focus back to Unity
-        SetCursorPos(originalCursor.X, originalCursor.Y);
-        if (unityWindow != IntPtr.Zero && unityWindow != runtimeWindow)
-            ForceFocusWindow(unityWindow);
-
-        Debug.Log($"[WinCCScreenReceiver] Physical Screen ({topLeftNormalized.x:F2}, {topLeftNormalized.y:F2}) -> Desktop ({targetPt.X}, {targetPt.Y}).", this);
-        _isInjectingClick = false;
-#else
-        Debug.LogError("[WinCCScreenReceiver] Forwarding mouse input to WinCC is supported only on Windows.", this);
-        yield break;
-#endif
+        _pressedInputWindow = inputWindow;
+        _lastInputCoordinates = coordinates;
+        _isHoldingPress = true;
     }
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
-    /// <summary>
-    /// Converts normalized top-left screen coordinates (0..1) into calibrated, DPI-aware
-    /// Windows desktop coordinates inside the target WinCC Runtime client area.
-    /// </summary>
-    private bool TryMapNormalizedToRuntimeScreenPoint(IntPtr runtimeWindow, Vector2 topLeftNormalized, out POINT targetPt)
+    private void ReleaseHardwarePress()
     {
-        targetPt = default;
-
-        // Temporarily switch thread to Per-Monitor DPI Aware V2 so GetClientRect/ClientToScreen use physical pixels
-        IntPtr previousDpiContext = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if (previousDpiContext == IntPtr.Zero)
+        if (_pressedInputWindow != IntPtr.Zero &&
+            !PostMessage(_pressedInputWindow, WmLeftButtonUp, IntPtr.Zero, _lastInputCoordinates))
         {
-            Debug.LogError("[WinCCScreenReceiver] Could not enable per-monitor DPI awareness for click mapping.", this);
-            return false;
+            Debug.LogError($"[WinCCScreenReceiver] Could not send a WinCC mouse-up event (error {Marshal.GetLastWin32Error()}).", this);
         }
 
+        _pressedInputWindow = IntPtr.Zero;
+        _lastInputCoordinates = IntPtr.Zero;
+        _isHoldingPress = false;
+        _isXrHoldingPress = false;
+    }
+
+    private bool TryMapToDesktopScreenPoint(IntPtr runtimeWindow, Vector2 topLeftNormalized, out POINT desktopPt)
+    {
+        desktopPt = default;
+
+        IntPtr previousDpiContext = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         try
         {
+            float calibratedX = Mathf.Clamp01(Mathf.Lerp(hmiLeftMargin, hmiRightMargin, Mathf.Clamp01(topLeftNormalized.x)) + fineOffsetX);
+            float calibratedY = Mathf.Clamp01(Mathf.Lerp(hmiTopMargin, hmiBottomMargin, Mathf.Clamp01(topLeftNormalized.y)) + fineOffsetY);
+
+            IntPtr rootWindow = GetAncestor(runtimeWindow, GaRoot);
+            if (captureIncludesTitleBar && rootWindow != IntPtr.Zero && GetWindowRect(rootWindow, out Rect winRect))
+            {
+                int winWidth = winRect.Right - winRect.Left;
+                int winHeight = winRect.Bottom - winRect.Top;
+                if (winWidth > 0 && winHeight > 0)
+                {
+                    desktopPt = new POINT
+                    {
+                        X = winRect.Left + Mathf.RoundToInt(calibratedX * (winWidth - 1)),
+                        Y = winRect.Top + Mathf.RoundToInt(calibratedY * (winHeight - 1))
+                    };
+                    return true;
+                }
+            }
+
             if (!GetClientRect(runtimeWindow, out Rect clientRect))
                 return false;
 
@@ -575,65 +621,72 @@ public class WinCCScreenReceiver : MonoBehaviour
             if (clientWidth <= 0 || clientHeight <= 0)
                 return false;
 
-            // Remap into the configured bezel margin sub-rectangle (default 0..1 = full window)
-            float calibratedX = Mathf.Lerp(hmiLeftMargin, hmiRightMargin, Mathf.Clamp01(topLeftNormalized.x));
-            float calibratedY = Mathf.Lerp(hmiTopMargin, hmiBottomMargin, Mathf.Clamp01(topLeftNormalized.y));
-
-            targetPt = new POINT
+            desktopPt = new POINT
             {
                 X = Mathf.Clamp(Mathf.RoundToInt(calibratedX * (clientWidth - 1)), 0, clientWidth - 1),
                 Y = Mathf.Clamp(Mathf.RoundToInt(calibratedY * (clientHeight - 1)), 0, clientHeight - 1)
             };
-            return ClientToScreen(runtimeWindow, ref targetPt);
+            return ClientToScreen(runtimeWindow, ref desktopPt);
         }
         finally
         {
-            SetThreadDpiAwarenessContext(previousDpiContext);
+            if (previousDpiContext != IntPtr.Zero)
+                SetThreadDpiAwarenessContext(previousDpiContext);
         }
     }
 
-    /// <summary>
-    /// Attaches thread input queues briefly so Windows permits SetForegroundWindow across processes.
-    /// </summary>
-    private static void ForceFocusWindow(IntPtr targetHwnd)
+    private IntPtr FindInputWindowAtPoint(IntPtr runtimeWindow, POINT screenPoint)
     {
-        IntPtr foregroundHwnd = GetForegroundWindow();
-        if (foregroundHwnd == targetHwnd) return;
-
-        uint currentThreadId = GetCurrentThreadId();
-        uint foregroundThreadId = GetWindowThreadProcessId(foregroundHwnd, out _);
-
-        if (foregroundThreadId != currentThreadId)
+        IntPtr previousDpiContext = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        try
         {
-            AttachThreadInput(currentThreadId, foregroundThreadId, true);
-            SetForegroundWindow(targetHwnd);
-            AttachThreadInput(currentThreadId, foregroundThreadId, false);
+            IntPtr inputWindow = WindowFromPoint(screenPoint);
+            if (inputWindow == IntPtr.Zero)
+                return IntPtr.Zero;
+
+            GetWindowThreadProcessId(runtimeWindow, out uint runtimeProcessId);
+            GetWindowThreadProcessId(inputWindow, out uint inputProcessId);
+            return runtimeProcessId != 0 && runtimeProcessId == inputProcessId ? inputWindow : IntPtr.Zero;
         }
-        else
+        finally
         {
-            SetForegroundWindow(targetHwnd);
+            if (previousDpiContext != IntPtr.Zero)
+                SetThreadDpiAwarenessContext(previousDpiContext);
         }
     }
 
-    // Win32 API structures, constants, and P/Invoke declarations for window lookup and mouse injection
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Rect
+    private bool TryMapScreenPointToClient(IntPtr inputWindow, POINT screenPoint, out POINT clientPoint)
     {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
+        clientPoint = screenPoint;
+        IntPtr previousDpiContext = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        try
+        {
+            return ScreenToClient(inputWindow, ref clientPoint);
+        }
+        finally
+        {
+            if (previousDpiContext != IntPtr.Zero)
+                SetThreadDpiAwarenessContext(previousDpiContext);
+        }
+    }
+
+    private static IntPtr PackCoordinates(int x, int y)
+    {
+        uint packedCoordinates = (uint)(ushort)x | ((uint)(ushort)y << 16);
+        return new IntPtr(unchecked((int)packedCoordinates));
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int X;
-        public int Y;
-    }
+    private struct Rect { public int Left, Top, Right, Bottom; }
 
-    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
-    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    private const uint GaRoot = 2;
+    private const uint WmMouseMove = 0x0200;
+    private const uint WmLeftButtonDown = 0x0201;
+    private const uint WmLeftButtonUp = 0x0202;
+    private static readonly IntPtr MkLeftButton = new IntPtr(0x0001);
     private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -644,29 +697,23 @@ public class WinCCScreenReceiver : MonoBehaviour
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+
     [DllImport("user32.dll")]
     private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
 
     [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    private static extern IntPtr WindowFromPoint(POINT point);
 
-    [DllImport("user32.dll")]
-    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ScreenToClient(IntPtr hWnd, ref POINT point);
 
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out POINT lpPoint);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetCursorPos(int X, int Y);
-
-    [DllImport("user32.dll")]
-    private static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
@@ -686,10 +733,6 @@ public class WinCCScreenReceiver : MonoBehaviour
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
-    /// <summary>
-    /// Enumerates visible top-level and child windows belonging to runtimeProcessName
-    /// and selects the largest client surface (the active HMI canvas).
-    /// </summary>
     private IntPtr FindBestRuntimeWindow()
     {
         string processName = string.IsNullOrWhiteSpace(runtimeProcessName) ? string.Empty : runtimeProcessName.Trim();
@@ -744,9 +787,6 @@ public class WinCCScreenReceiver : MonoBehaviour
         return bestWindow;
     }
 
-    /// <summary>
-    /// Evaluates whether a candidate window handle is visible and larger than the current best match.
-    /// </summary>
     private static void ConsiderWindow(IntPtr hWnd, ref IntPtr bestWindow, ref int bestArea)
     {
         if (!IsWindowVisible(hWnd))
@@ -764,15 +804,22 @@ public class WinCCScreenReceiver : MonoBehaviour
     }
 #endif
 
-    /// <summary>
-    /// Cleans up shared-memory handles and runtime-generated meshes, materials, textures, and markers.
-    /// </summary>
     private void OnDestroy()
     {
+        if (_isHoldingPress)
+            ReleaseHardwarePress();
+
+#if UNITY_XR_INTERACTION_TOOLKIT
+        if (_xrInteractable != null)
+        {
+            _xrInteractable.selectEntered.RemoveListener(HandleXrSelectEntered);
+            _xrInteractable.selectExited.RemoveListener(HandleXrSelectExited);
+        }
+#endif
+
         _view?.Dispose();
         _mmf?.Dispose();
 
-        if (_clickMarker != null) Destroy(_clickMarker);
         if (_screenOverlay != null) Destroy(_screenOverlay);
         if (_overlayMesh != null) Destroy(_overlayMesh);
         if (_overlayMaterial != null) Destroy(_overlayMaterial);

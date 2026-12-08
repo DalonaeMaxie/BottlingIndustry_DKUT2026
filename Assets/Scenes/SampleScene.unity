@@ -15271,17 +15271,19 @@ MonoBehaviour:
   textureHeight: 1080
   imageRotation: 3
   forwardMouseClicksToRuntime: 1
+  enableXrInteraction: 1
   runtimeProcessName: HmiRTm
   runtimeWindowTitleContains: 
   blockClicksThroughUnityUI: 1
-  showClickMarker: 1
+  captureIncludesTitleBar: 1
+  fineOffsetX: 0
+  fineOffsetY: 0
   hmiLeftMargin: 0
   hmiRightMargin: 1
   hmiTopMargin: 0
   hmiBottomMargin: 1
-  invertHorizontalAxis: 1
+  invertHorizontalAxis: 0
   invertVerticalAxis: 0
-  clickHoldDuration: 0.05
 --- !u!1 &1255638673
 GameObject:
   m_ObjectHideFlags: 0
