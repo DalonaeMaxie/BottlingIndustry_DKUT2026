@@ -1,4 +1,5 @@
 ﻿#if UNITY_EDITOR
+using System;
 using System.IO;
 using UnityEditor;
 using UnityEditor.Build;
@@ -7,6 +8,14 @@ using UnityEngine;
 
 public class CopyUnityPLCConnectOnBuild : IPostprocessBuildWithReport
 {
+    private static readonly string[] RuntimeFiles =
+    {
+        "PLCSimUnity.exe",
+        "PLCSimUnity.exe.config",
+        "Newtonsoft.Json.dll",
+        "Siemens.Simatic.Simulation.Runtime.Api.x64.dll"
+    };
+
     public int callbackOrder => 0;
 
     public void OnPostprocessBuild(BuildReport report)
@@ -19,33 +28,59 @@ public class CopyUnityPLCConnectOnBuild : IPostprocessBuildWithReport
         string targetDir = Path.Combine(buildOutputDir, "PLCSimUnity");
 
         if (!Directory.Exists(sourceDir))
+            throw new BuildFailedException($"Required PLCSimUnity folder is missing: {sourceDir}");
+
+        foreach (string fileName in RuntimeFiles)
         {
-            Debug.LogWarning($"[CopyUnityPLCConnectOnBuild] Source directory missing: {sourceDir}");
-            return;
+            string sourcePath = Path.Combine(sourceDir, fileName);
+            if (!File.Exists(sourcePath))
+                throw new BuildFailedException($"Required PLCSimUnity runtime file is missing: {sourcePath}");
         }
 
-        Debug.Log($"[CopyUnityPLCConnectOnBuild] Shipping binaries to build output: {targetDir}");
-        CopyDirectory(sourceDir, targetDir);
+        try
+        {
+            Directory.CreateDirectory(targetDir);
+            foreach (string fileName in RuntimeFiles)
+            {
+                string sourcePath = Path.Combine(sourceDir, fileName);
+                string targetPath = Path.Combine(targetDir, fileName);
+
+                if (File.Exists(targetPath) && FilesAreIdentical(sourcePath, targetPath))
+                    continue;
+
+                File.Copy(sourcePath, targetPath, true);
+            }
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new BuildFailedException(
+                $"Access was denied while copying the PLCSimUnity runtime to '{targetDir}'. " +
+                $"The failing file may be in use; close PLCSimUnity.exe and retry, or choose a build folder your account can modify. Details: {exception.Message}");
+        }
+        catch (IOException exception)
+        {
+            throw new BuildFailedException(
+                $"Could not copy the PLCSimUnity runtime to '{targetDir}'. " +
+                $"Close PLCSimUnity.exe if it is running and retry. Details: {exception.Message}");
+        }
+
+        Debug.Log($"[CopyUnityPLCConnectOnBuild] Copied required runtime files to: {targetDir}");
     }
 
-    private static void CopyDirectory(string sourceDir, string targetDir)
+    private static bool FilesAreIdentical(string sourcePath, string targetPath)
     {
-        Directory.CreateDirectory(targetDir);
+        byte[] sourceBytes = File.ReadAllBytes(sourcePath);
+        byte[] targetBytes = File.ReadAllBytes(targetPath);
+        if (sourceBytes.Length != targetBytes.Length)
+            return false;
 
-        foreach (string file in Directory.GetFiles(sourceDir))
+        for (int i = 0; i < sourceBytes.Length; i++)
         {
-            if (file.EndsWith(".bak", System.StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string destFileName = Path.Combine(targetDir, Path.GetFileName(file));
-            File.Copy(file, destFileName, true);
+            if (sourceBytes[i] != targetBytes[i])
+                return false;
         }
 
-        foreach (string subDir in Directory.GetDirectories(sourceDir))
-        {
-            string destSubDir = Path.Combine(targetDir, Path.GetFileName(subDir));
-            CopyDirectory(subDir, destSubDir);
-        }
+        return true;
     }
 }
 #endif

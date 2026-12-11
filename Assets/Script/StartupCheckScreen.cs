@@ -2,6 +2,7 @@
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using UnityEngine.XR;
 using Image = UnityEngine.UI.Image;
 using Text = UnityEngine.UI.Text;
 using Object = UnityEngine.Object;
@@ -40,6 +41,12 @@ public class StartupCheckScreen : MonoBehaviour
     private void Update()
     {
         if (_started) return;
+
+        if (!XRSettings.isDeviceActive)
+        {
+            OnStartClicked();
+            return;
+        }
 
         if (bridge == null)
         {
