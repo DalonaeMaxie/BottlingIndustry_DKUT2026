@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
@@ -93,6 +94,9 @@ public class UnityPLCConnectBridge : MonoBehaviour
     private bool _loggedConnectionSuccess;
     private bool _loggedPlcRunAttached;
     private bool _loggedExecutableNotFound;
+    private bool _loggedInstanceApiError;
+    private Assembly _siemensRuntimeAssembly;
+    private bool _siemensRuntimeAssemblyLoadAttempted;
     private string[] _cachedInstanceNames = Array.Empty<string>();
     private float _nextInstanceRefreshTime;
     private const float InstanceRefreshInterval = 2f;
@@ -587,9 +591,9 @@ public class UnityPLCConnectBridge : MonoBehaviour
     {
         _nextInstanceRefreshTime = Time.unscaledTime + InstanceRefreshInterval;
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
-        // Skip in-process Assembly.LoadFrom under Unity Mono; the Siemens API DLL is mixed-mode
-        // (CLR flags 0x10, ILONLY=False) with BSS data in .data that Mono rejects.
-        string[] names = GetSiemensRuntimeInstanceNamesFromPowerShell();
+        string[] names = GetSiemensRuntimeInstanceNames();
+        if (names.Length == 0)
+            names = GetSiemensRuntimeInstanceNamesFromPowerShell();
         if (names.Length == 0)
             names = GetAvailableInstanceNamesFromControls();
 
@@ -712,6 +716,65 @@ public class UnityPLCConnectBridge : MonoBehaviour
         }
         names.Sort(StringComparer.OrdinalIgnoreCase);
         return names.ToArray();
+    }
+
+    private string[] GetSiemensRuntimeInstanceNames()
+    {
+        try
+        {
+            if (!_siemensRuntimeAssemblyLoadAttempted)
+            {
+                _siemensRuntimeAssemblyLoadAttempted = true;
+                string helperDirectory = !string.IsNullOrEmpty(_resolvedExePath)
+                    ? Path.GetDirectoryName(_resolvedExePath)
+                    : Path.Combine(Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath, "PLCSimUnity");
+                string apiPath = Path.Combine(helperDirectory ?? string.Empty, "Siemens.Simatic.Simulation.Runtime.Api.x64.dll");
+                if (File.Exists(apiPath))
+                    _siemensRuntimeAssembly = Assembly.LoadFrom(apiPath);
+            }
+
+            if (_siemensRuntimeAssembly == null)
+                return Array.Empty<string>();
+
+            Type managerType = _siemensRuntimeAssembly.GetType(
+                "Siemens.Simatic.Simulation.Runtime.SimulationRuntimeManager", throwOnError: false);
+            PropertyInfo availableProperty = managerType?.GetProperty("IsRuntimeManagerAvailable", BindingFlags.Public | BindingFlags.Static);
+            if (availableProperty == null || !(bool)availableProperty.GetValue(null))
+                return Array.Empty<string>();
+
+            PropertyInfo instancesProperty = managerType.GetProperty("RegisteredInstanceInfo", BindingFlags.Public | BindingFlags.Static);
+            Array instances = instancesProperty?.GetValue(null) as Array;
+            if (instances == null || instances.Length == 0)
+                return Array.Empty<string>();
+
+            var names = new List<string>(instances.Length);
+            foreach (object instance in instances)
+            {
+                if (instance == null)
+                    continue;
+
+                Type instanceType = instance.GetType();
+                string name = instanceType.GetField("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(instance) as string;
+                if (string.IsNullOrWhiteSpace(name))
+                    name = instanceType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(instance) as string;
+                if (!string.IsNullOrWhiteSpace(name) &&
+                    !names.Exists(existing => string.Equals(existing, name, StringComparison.OrdinalIgnoreCase)))
+                    names.Add(name.Trim());
+            }
+
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            _loggedInstanceApiError = false;
+            return names.ToArray();
+        }
+        catch (Exception ex)
+        {
+            if (!_loggedInstanceApiError)
+            {
+                Debug.LogWarning($"[UnityPLCConnectBridge] Siemens runtime API instance discovery failed; trying the PLCSimUnity control list instead. {ex.Message}");
+                _loggedInstanceApiError = true;
+            }
+            return Array.Empty<string>();
+        }
     }
 #endif
 

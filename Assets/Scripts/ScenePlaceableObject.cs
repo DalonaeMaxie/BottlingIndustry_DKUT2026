@@ -66,8 +66,8 @@ public sealed class ScenePlaceableObject : MonoBehaviour
             return;
 
         body = GetComponent<Rigidbody>();
-        startPosition = transform.position;
-        startRotation = transform.rotation;
+        startPosition = body.position;
+        startRotation = body.rotation;
         startIsKinematic = body.isKinematic;
         startUseGravity = body.useGravity;
         hasStartingPose = true;
@@ -78,7 +78,7 @@ public sealed class ScenePlaceableObject : MonoBehaviour
         if (xrPickupPrompt == null)
             return;
 
-        bool showPrompt = XRSettings.isDeviceActive && SessionRoleSelectionView.ShouldShowBottlePickup && IsFallen();
+        bool showPrompt = XRSettings.isDeviceActive && IsFallen();
         xrPickupPrompt.SetActive(showPrompt);
         if (!showPrompt)
             return;
@@ -92,7 +92,7 @@ public sealed class ScenePlaceableObject : MonoBehaviour
 
     private void OnMouseDown()
     {
-        if (XRSettings.isDeviceActive || !SessionRoleSelectionView.ShouldShowBottlePickup || GUIUtility.hotControl != 0)
+        if (XRSettings.isDeviceActive || GUIUtility.hotControl != 0)
             return;
 
         if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
@@ -112,17 +112,12 @@ public sealed class ScenePlaceableObject : MonoBehaviour
         }
 
         Ray ray = dragCamera.ScreenPointToRay(Input.mousePosition);
-        dragPlane = new Plane(dragCamera.transform.forward, transform.position);
+        dragPlane = new Plane(dragCamera.transform.forward, body.position);
         if (!dragPlane.Raycast(ray, out float distance))
             return;
 
-        grabOffset = transform.position - ray.GetPoint(distance);
+        grabOffset = body.position - ray.GetPoint(distance);
         draggingWithMouse = true;
-        if (!body.isKinematic)
-        {
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
-        }
         body.isKinematic = true;
         body.useGravity = false;
     }
@@ -134,11 +129,7 @@ public sealed class ScenePlaceableObject : MonoBehaviour
 
         Ray ray = dragCamera.ScreenPointToRay(Input.mousePosition);
         if (dragPlane.Raycast(ray, out float distance))
-        {
-            Vector3 targetPosition = ray.GetPoint(distance) + grabOffset;
-            transform.position = targetPosition;
-            body.position = targetPosition;
-        }
+            body.position = ray.GetPoint(distance) + grabOffset;
     }
 
     private void OnMouseUp()
@@ -156,16 +147,13 @@ public sealed class ScenePlaceableObject : MonoBehaviour
         draggingWithMouse = false;
         body.isKinematic = startIsKinematic;
         body.useGravity = startUseGravity;
-        if (!body.isKinematic)
-        {
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
-        }
+        body.linearVelocity = Vector3.zero;
+        body.angularVelocity = Vector3.zero;
     }
 
     private void OnGUI()
     {
-        if (XRSettings.isDeviceActive || !SessionRoleSelectionView.ShouldShowBottlePickup || !IsFallen())
+        if (XRSettings.isDeviceActive || !IsFallen())
             return;
 
         Camera viewCamera = Camera.main;
@@ -248,7 +236,7 @@ public sealed class ScenePlaceableObject : MonoBehaviour
 
     private void OnXrSelectEntered(object args)
     {
-        if (SessionRoleSelectionView.ShouldShowBottlePickup && IsFallen())
+        if (IsFallen())
             MakeUpright();
     }
 
@@ -316,7 +304,7 @@ public sealed class ScenePlaceableObject : MonoBehaviour
     private Bounds GetWorldBounds()
     {
         Renderer[] renderers = GetComponentsInChildren<Renderer>();
-        Bounds bounds = new Bounds(transform.position, Vector3.one * 0.1f);
+        Bounds bounds = new Bounds(body.position, Vector3.one * 0.1f);
         bool hasBounds = false;
         foreach (Renderer renderer in renderers)
         {
@@ -338,40 +326,22 @@ public sealed class ScenePlaceableObject : MonoBehaviour
 
     private void MakeUpright()
     {
-        if (body == null)
-            CaptureStartingPoseIfNeeded();
-
         if (!TryGetBottleLongitudinalAxis(out Vector3 bottleAxis))
-            bottleAxis = transform.up;
+            bottleAxis = body.transform.up;
 
         Bounds before = GetWorldBounds();
-        Quaternion uprightRotation = Quaternion.FromToRotation(bottleAxis, Vector3.up) * transform.rotation;
-
-        if (!body.isKinematic)
-        {
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
-        }
-
+        Quaternion uprightRotation = Quaternion.FromToRotation(bottleAxis, Vector3.up) * body.rotation;
         body.isKinematic = true;
         body.useGravity = false;
-        transform.rotation = uprightRotation;
         body.rotation = uprightRotation;
         Physics.SyncTransforms();
-
         Bounds after = GetWorldBounds();
-        transform.position += Vector3.up * (before.min.y - after.min.y);
-        body.position = transform.position;
-        Physics.SyncTransforms();
-
+        body.position += Vector3.up * (before.min.y - after.min.y);
+        body.linearVelocity = Vector3.zero;
+        body.angularVelocity = Vector3.zero;
         body.isKinematic = startIsKinematic;
         body.useGravity = startUseGravity;
-        if (!body.isKinematic)
-        {
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
-            body.WakeUp();
-        }
+        body.WakeUp();
     }
 
     public void ResetToStartingPose()
@@ -380,26 +350,13 @@ public sealed class ScenePlaceableObject : MonoBehaviour
         draggingWithMouse = false;
         uprightOnMouseClick = false;
         dragCamera = null;
-
-        if (!body.isKinematic)
-        {
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
-        }
-
         body.isKinematic = true;
-        transform.SetPositionAndRotation(startPosition, startRotation);
         body.position = startPosition;
         body.rotation = startRotation;
-        Physics.SyncTransforms();
-
         body.isKinematic = startIsKinematic;
         body.useGravity = startUseGravity;
-        if (!body.isKinematic)
-        {
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
-            body.Sleep();
-        }
+        body.linearVelocity = Vector3.zero;
+        body.angularVelocity = Vector3.zero;
+        body.Sleep();
     }
 }
