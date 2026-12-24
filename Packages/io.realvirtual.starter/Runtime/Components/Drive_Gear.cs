@@ -30,16 +30,29 @@ namespace realvirtual
         void Start()
         {
             _thisdrive = GetComponent<Drive>();
-            if (MasterDrive != null)
-                MasterDrive.AddSubDrive(_thisdrive); //! Add this drive as a subdrive to the master drive for guaranteed fixed update sequence
+            if (_thisdrive == null)
+            {
+                Debug.LogError($"[{nameof(Drive_Gear)}] '{name}' requires a Drive component on the same GameObject.", this);
+                enabled = false;
+                return;
+            }
+
+            if (MasterDrive == null)
+            {
+                Debug.LogError($"[{nameof(Drive_Gear)}] '{name}' has no MasterDrive assigned; this gear behavior has been disabled.", this);
+                enabled = false;
+                return;
+            }
+
+            MasterDrive.AddSubDrive(_thisdrive); //! Add this drive as a subdrive to the master drive for guaranteed fixed update sequence
         }
 
-        public  void CalcFixedUpdate()
+        public void CalcFixedUpdate()
         {
-            if (ForceStop || !this.enabled)
+            if (ForceStop || !this.enabled || MasterDrive == null || _thisdrive == null)
                 return;
-            
-            var posi = MasterDrive.CurrentPosition * GearFactor+Offset;
+
+            var posi = MasterDrive.CurrentPosition * GearFactor + Offset;
             _thisdrive.CurrentPosition = posi;
             _thisdrive.CurrentSpeed = MasterDrive.CurrentSpeed * GearFactor;
         }

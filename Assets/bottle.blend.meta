@@ -1,9 +1,14 @@
 fileFormatVersion: 2
 guid: e30e26ed169e61040b048eece4257fdf
 ModelImporter:
-  serializedVersion: 24501
+  serializedVersion: 24600
   internalIDToNameTable: []
-  externalObjects: {}
+  externalObjects:
+  - first:
+      type: UnityEngine:Material
+      assembly: UnityEngine.CoreModule
+      name: Amber_Glass_PBR
+    second: {fileID: 2100000, guid: d5c972047cc71ce40a7028e06735e91f, type: 2}
   materials:
     materialImportMode: 2
     materialName: 0
@@ -39,6 +44,8 @@ ModelImporter:
     addColliders: 0
     useSRGBMaterialColor: 1
     sortHierarchyByName: 1
+    preBakeConvexCollisionMesh: 0
+    preBakeTriangleCollisionMesh: 0
     importPhysicalCameras: 1
     importVisibility: 1
     importBlendShapes: 1

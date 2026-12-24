@@ -231,6 +231,9 @@ public class InstanceProgressTracker : MonoBehaviour
         if (!Application.isFocused || IsInstanceComplete)
             return false;
 
+        if (SessionRoleSelectionView.IsChoosingRole || !SessionRoleSelectionView.ShouldShowStudentHud)
+            return false;
+
         if (DesktopSceneNavigation.IsSettingsOpen || HomeDashboardView.IsDashboardOpen)
             return false;
 

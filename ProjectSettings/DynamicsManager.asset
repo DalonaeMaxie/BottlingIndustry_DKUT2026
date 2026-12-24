@@ -15,9 +15,9 @@ PhysicsManager:
   m_QueriesHitBackfaces: 0
   m_QueriesHitTriggers: 1
   m_EnableAdaptiveForce: 0
-  m_ClothInterCollisionDistance: 0
-  m_ClothInterCollisionStiffness: 0
-  m_LayerCollisionMatrix: ff1f40ffff1f00ffdf1f00ffff1f00ffff1f00fffb1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ff0080000000400100002002000040030000800300000004000000100000000800000000000100400000008000ff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffu
+  m_ClothInterCollisionDistance: 0.1
+  m_ClothInterCollisionStiffness: 0.2
+  m_LayerCollisionMatrix: ff1f40ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ff0080000000400100002002000040030000800300000004000000100000000800000000000100400000008000ff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffff1f00ffu
   m_SimulationMode: 0
   m_ThreadingMode: 0
   m_AutoSyncTransforms: 1
@@ -26,7 +26,7 @@ PhysicsManager:
   m_ClothInterCollisionSettingsToggle: 0
   m_ClothGravity: {x: 0, y: -9.81, z: 0}
   m_ContactPairsMode: 0
-  m_BroadphaseType: 0
+  m_BroadphaseType: 2
   m_WorldBounds:
     m_Center: {x: 0, y: 0, z: 0}
     m_Extent: {x: 256, y: 256, z: 256}
@@ -36,7 +36,7 @@ PhysicsManager:
   m_ImprovedPatchFriction: 0
   m_GenerateOnTriggerStayEvents: 1
   m_SolverType: 0
-  m_DefaultMaxAngularSpeed: 20
+  m_DefaultMaxAngularSpeed: 50
   m_ScratchBufferChunkCount: 4
   m_CurrentBackendId: 4072204805
   m_FastMotionThreshold: 3.4028235e+38

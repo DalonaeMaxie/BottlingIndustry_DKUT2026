@@ -1,0 +1,9 @@
+fileFormatVersion: 2
+guid: 47f56eefbecd4f3458120b30b492a29d
+AssetOrigin:
+  serializedVersion: 1
+  productId: 366612
+  packageName: realvirtual Digital Twin Starter 6.3
+  packageVersion: 6.3.6-10297
+  assetPath: Packages/io.realvirtual.starter/Runtime/RenderFeatures/MultiObjectOutline/URP Documentation Blur Sample/BlurRP/CustomVolumeComponent.cs
+  uploadId: 1012782

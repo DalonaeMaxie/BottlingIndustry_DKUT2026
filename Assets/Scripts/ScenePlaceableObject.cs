@@ -14,6 +14,7 @@ public sealed class ScenePlaceableObject : MonoBehaviour
     private Quaternion startRotation;
     private bool startIsKinematic;
     private bool startUseGravity;
+    private bool hasStartingPose;
     private bool draggingWithMouse;
     private bool uprightOnMouseClick;
     private GameObject xrPickupPrompt;
@@ -21,11 +22,7 @@ public sealed class ScenePlaceableObject : MonoBehaviour
 
     private void Awake()
     {
-        body = GetComponent<Rigidbody>();
-        startPosition = body.position;
-        startRotation = body.rotation;
-        startIsKinematic = body.isKinematic;
-        startUseGravity = body.useGravity;
+        CaptureStartingPoseIfNeeded();
 
         if (GetComponent<Collider>() == null)
         {
@@ -61,6 +58,19 @@ public sealed class ScenePlaceableObject : MonoBehaviour
 
         RegisterXrSelectHandler(xrGrab);
         CreateXrPickupPrompt();
+    }
+
+    internal void CaptureStartingPoseIfNeeded()
+    {
+        if (hasStartingPose)
+            return;
+
+        body = GetComponent<Rigidbody>();
+        startPosition = body.position;
+        startRotation = body.rotation;
+        startIsKinematic = body.isKinematic;
+        startUseGravity = body.useGravity;
+        hasStartingPose = true;
     }
 
     private void LateUpdate()
@@ -336,13 +346,17 @@ public sealed class ScenePlaceableObject : MonoBehaviour
 
     public void ResetToStartingPose()
     {
+        CaptureStartingPoseIfNeeded();
         draggingWithMouse = false;
+        uprightOnMouseClick = false;
+        dragCamera = null;
+        body.isKinematic = true;
         body.position = startPosition;
         body.rotation = startRotation;
-        body.linearVelocity = Vector3.zero;
-        body.angularVelocity = Vector3.zero;
         body.isKinematic = startIsKinematic;
         body.useGravity = startUseGravity;
+        body.linearVelocity = Vector3.zero;
+        body.angularVelocity = Vector3.zero;
         body.Sleep();
     }
 }

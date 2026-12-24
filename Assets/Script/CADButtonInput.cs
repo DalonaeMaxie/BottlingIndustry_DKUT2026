@@ -1,6 +1,11 @@
 ﻿using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.XR;
 using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
 using realvirtual;
 
 [RequireComponent(typeof(Collider))]
@@ -40,11 +45,70 @@ public class CADButtonInput : MonoBehaviour
     {
         if (!toggle && _currentState && Time.unscaledTime >= _releaseTime)
             SetState(false);
+
+        HandleDesktopPress();
     }
 
-    private void OnMouseDown()
+    private void HandleDesktopPress()
     {
-        Press();
+        if (XRSettings.isDeviceActive || DesktopSceneNavigation.IsSettingsOpen || DesktopSceneNavigation.IsExternalOverlayOpen)
+            return;
+
+        Vector2 pointerPosition;
+        bool pressed;
+#if ENABLE_INPUT_SYSTEM
+        Mouse mouse = Mouse.current;
+        if (mouse != null)
+        {
+            pointerPosition = mouse.position.ReadValue();
+            pressed = mouse.leftButton.wasPressedThisFrame;
+        }
+        else
+#endif
+#if ENABLE_LEGACY_INPUT_MANAGER
+        {
+            pointerPosition = Input.mousePosition;
+            pressed = Input.GetMouseButtonDown(0);
+        }
+#else
+        {
+            return;
+        }
+#endif
+
+        if (!pressed || (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject()))
+            return;
+
+        Camera inputCamera = GetDesktopCamera();
+        if (inputCamera == null)
+            return;
+
+        Ray ray = inputCamera.ScreenPointToRay(pointerPosition);
+        if (!Physics.Raycast(ray, out RaycastHit hit, inputCamera.farClipPlane, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            return;
+
+        CADButtonInput hitButton = hit.collider.GetComponentInParent<CADButtonInput>();
+        if (hitButton == this)
+            Press();
+    }
+
+    private static Camera GetDesktopCamera()
+    {
+        Camera bestCamera = Camera.main;
+        float bestDepth = bestCamera != null ? bestCamera.depth : float.MinValue;
+        Camera[] cameras = Camera.allCameras;
+        for (int i = 0; i < cameras.Length; i++)
+        {
+            Camera candidate = cameras[i];
+            if (candidate == null || !candidate.isActiveAndEnabled || candidate.targetTexture != null || candidate.targetDisplay != 0)
+                continue;
+            if (candidate.depth > bestDepth)
+            {
+                bestCamera = candidate;
+                bestDepth = candidate.depth;
+            }
+        }
+        return bestCamera;
     }
 
     public void Press()

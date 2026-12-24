@@ -8,14 +8,15 @@ using System.Text;
 using System.Threading;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.XR;
+using XRInputDevice = UnityEngine.XR.InputDevice;
+using XRCommonUsages = UnityEngine.XR.CommonUsages;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
-#if UNITY_XR_INTERACTION_TOOLKIT
 using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
-#endif
 using Debug = UnityEngine.Debug;
 
 /// <summary>
@@ -120,6 +121,8 @@ public class WinCCScreenReceiver : MonoBehaviour
     // Active press, long-press, and double-click state
     private bool _isHoldingPress;
     private bool _isXrHoldingPress;
+    private bool _xrControllerPressActive;
+    private XRInputDevice _xrControllerPressDevice;
     private bool _isPressRoutineRunning;
     private bool _pendingRelease;
     private float _pressStartTime;
@@ -139,9 +142,7 @@ public class WinCCScreenReceiver : MonoBehaviour
     private Coroutine _releaseCoroutine;
 #endif
 
-#if UNITY_XR_INTERACTION_TOOLKIT
     private XRSimpleInteractable _xrInteractable;
-#endif
 
     private const int StatusByteOffset = 64;
     private const int FrameSequenceOffset = 104;
@@ -379,21 +380,35 @@ public class WinCCScreenReceiver : MonoBehaviour
 
     private void ConfigureXrInteractable()
     {
-#if UNITY_XR_INTERACTION_TOOLKIT
-        if (!enableXrInteraction || _screenOverlay == null)
+        if (!enableXrInteraction || !XRSettings.isDeviceActive || _screenOverlay == null || _xrInteractable != null)
             return;
 
         _xrInteractable = _screenOverlay.AddComponent<XRSimpleInteractable>();
         _xrInteractable.colliders.Add(_screenCollider);
         _xrInteractable.selectEntered.AddListener(HandleXrSelectEntered);
         _xrInteractable.selectExited.AddListener(HandleXrSelectExited);
-#endif
     }
 
-#if UNITY_XR_INTERACTION_TOOLKIT
+    private void RemoveXrInteractable()
+    {
+        if (_xrInteractable == null)
+            return;
+
+        _xrInteractable.selectEntered.RemoveListener(HandleXrSelectEntered);
+        _xrInteractable.selectExited.RemoveListener(HandleXrSelectExited);
+        Destroy(_xrInteractable);
+        _xrInteractable = null;
+
+        if (_isXrHoldingPress)
+        {
+            UpdateVirtualCursor(false, Vector3.zero, false);
+            OnXrPressUp();
+        }
+    }
+
     private void HandleXrSelectEntered(SelectEnterEventArgs args)
     {
-        if (!forwardMouseClicksToRuntime || !enableXrInteraction)
+        if (!XRSettings.isDeviceActive || !forwardMouseClicksToRuntime || !enableXrInteraction)
             return;
 
         Vector3 hitWorldPoint = _screenOverlay.transform.position;
@@ -421,7 +436,6 @@ public class WinCCScreenReceiver : MonoBehaviour
             OnXrPressUp();
         }
     }
-#endif
 
     public void OnXrPressDown(Vector3 worldHitPoint)
     {
@@ -489,6 +503,11 @@ public class WinCCScreenReceiver : MonoBehaviour
 
     private void Update()
     {
+        if (XRSettings.isDeviceActive)
+            ConfigureXrInteractable();
+        else
+            RemoveXrInteractable();
+
         HandlePointerInput();
 
         if (_view == null)
@@ -531,6 +550,74 @@ public class WinCCScreenReceiver : MonoBehaviour
             Debug.LogError($"[WinCCScreenReceiver] Frame update error: {ex.Message}");
             DisconnectSharedMemory();
         }
+    }
+
+    private void HandleXrControllerInput()
+    {
+        if (_xrControllerPressActive)
+        {
+            bool triggerHeld = _xrControllerPressDevice.isValid && IsControllerTriggerPressed(_xrControllerPressDevice);
+            if (!triggerHeld)
+            {
+                _xrControllerPressActive = false;
+                _isXrHoldingPress = false;
+                OnXrPressUp();
+            }
+            return;
+        }
+
+        if (!XRSettings.isDeviceActive || !enableXrInteraction || !forwardMouseClicksToRuntime || _screenCollider == null)
+            return;
+
+        XRInputDevice leftController = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
+        XRInputDevice rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
+        if (TryGetControllerScreenHit(rightController, out RaycastHit hit, out bool rightTrigger) && rightTrigger)
+        {
+            BeginXrControllerPress(rightController, hit.point);
+            return;
+        }
+
+        if (TryGetControllerScreenHit(leftController, out hit, out bool leftTrigger) && leftTrigger)
+        {
+            BeginXrControllerPress(leftController, hit.point);
+            return;
+        }
+
+        bool hovering = TryGetControllerScreenHit(rightController, out hit, out _) ||
+                        TryGetControllerScreenHit(leftController, out hit, out _);
+        UpdateVirtualCursor(hovering, hovering ? hit.point : Vector3.zero, false);
+    }
+
+    private bool TryGetControllerScreenHit(XRInputDevice device, out RaycastHit hit, out bool triggerPressed)
+    {
+        hit = default;
+        triggerPressed = false;
+        Vector3 position = Vector3.zero;
+        Quaternion rotation = Quaternion.identity;
+        if (!device.isValid ||
+            !device.TryGetFeatureValue(XRCommonUsages.devicePosition, out position) ||
+            !device.TryGetFeatureValue(XRCommonUsages.deviceRotation, out rotation))
+            return false;
+
+        triggerPressed = IsControllerTriggerPressed(device);
+        return _screenCollider.Raycast(new Ray(position, rotation * Vector3.forward), out hit, 20f);
+    }
+
+    private static bool IsControllerTriggerPressed(XRInputDevice device)
+    {
+        if (device.TryGetFeatureValue(XRCommonUsages.triggerButton, out bool buttonPressed))
+            return buttonPressed;
+
+        return device.TryGetFeatureValue(XRCommonUsages.trigger, out float triggerValue) && triggerValue >= 0.75f;
+    }
+
+    private void BeginXrControllerPress(XRInputDevice device, Vector3 hitPoint)
+    {
+        _xrControllerPressDevice = device;
+        _xrControllerPressActive = true;
+        _isXrHoldingPress = true;
+        UpdateVirtualCursor(true, hitPoint, true);
+        OnXrPressDown(hitPoint);
     }
 
     private void HandlePointerInput()
@@ -1297,6 +1384,7 @@ public class WinCCScreenReceiver : MonoBehaviour
 
     private void OnDisable()
     {
+        _xrControllerPressActive = false;
         ForceImmediateRelease();
         UpdateVirtualCursor(false, Vector3.zero, false);
     }
@@ -1304,14 +1392,7 @@ public class WinCCScreenReceiver : MonoBehaviour
     private void OnDestroy()
     {
         ForceImmediateRelease();
-
-#if UNITY_XR_INTERACTION_TOOLKIT
-        if (_xrInteractable != null)
-        {
-            _xrInteractable.selectEntered.RemoveListener(HandleXrSelectEntered);
-            _xrInteractable.selectExited.RemoveListener(HandleXrSelectExited);
-        }
-#endif
+        RemoveXrInteractable();
 
         DisconnectSharedMemory();
 
