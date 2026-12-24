@@ -1,13 +1,12 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.EventSystems;
-using UnityEngine.XR;
 
 public sealed class ScenePlacementManager : MonoBehaviour
 {
     private const string BottleContainerName = "Bottles in scene";
     private const string ProductionBottlePrefix = "Bottle_T";
+    private const string IndustryAnimationRootName = "ProductionPlantProject";
 
     private readonly List<ScenePlaceableObject> placeableObjects = new List<ScenePlaceableObject>();
     private readonly List<BottleStartingPose> productionBottleStartingPoses = new List<BottleStartingPose>();
@@ -15,15 +14,15 @@ public sealed class ScenePlacementManager : MonoBehaviour
     private readonly struct BottleStartingPose
     {
         private readonly Transform target;
-        private readonly Vector3 position;
-        private readonly Quaternion rotation;
+        private readonly Vector3 localPosition;
+        private readonly Quaternion localRotation;
         private readonly Vector3 localScale;
 
         public BottleStartingPose(Transform target)
         {
             this.target = target;
-            position = target.position;
-            rotation = target.rotation;
+            localPosition = target.localPosition;
+            localRotation = target.localRotation;
             localScale = target.localScale;
         }
 
@@ -32,7 +31,7 @@ public sealed class ScenePlacementManager : MonoBehaviour
             if (target == null)
                 return;
 
-            target.SetPositionAndRotation(position, rotation);
+            target.SetLocalPositionAndRotation(localPosition, localRotation);
             target.localScale = localScale;
         }
     }
@@ -60,11 +59,30 @@ public sealed class ScenePlacementManager : MonoBehaviour
 
     private void CaptureProductionBottleStartingPoses()
     {
+        productionBottleStartingPoses.Clear();
         Transform[] sceneTransforms = FindObjectsByType<Transform>(FindObjectsInactive.Include);
+
+        Transform industryRootTransform = null;
+        foreach (Transform sceneTransform in sceneTransforms)
+        {
+            if (sceneTransform.gameObject.scene == gameObject.scene &&
+                string.Equals(sceneTransform.name, IndustryAnimationRootName, StringComparison.Ordinal))
+            {
+                industryRootTransform = sceneTransform;
+                break;
+            }
+        }
+
         foreach (Transform sceneTransform in sceneTransforms)
         {
             if (sceneTransform.gameObject.scene != gameObject.scene ||
                 !sceneTransform.name.StartsWith(ProductionBottlePrefix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (industryRootTransform != null && sceneTransform.IsChildOf(industryRootTransform))
+                continue;
+
+            if (sceneTransform.GetComponent<ScenePlaceableObject>() != null)
                 continue;
 
             productionBottleStartingPoses.Add(new BottleStartingPose(sceneTransform));
