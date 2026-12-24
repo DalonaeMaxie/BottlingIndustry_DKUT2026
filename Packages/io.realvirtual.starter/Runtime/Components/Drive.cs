@@ -1177,6 +1177,9 @@ namespace realvirtual
 
             
             // First calculate the drive behaviors and then this drive
+            if (_drivebehaviours == null)
+                _drivebehaviours = GetComponents<IDriveBehavior>() ?? Array.Empty<IDriveBehavior>();
+
             foreach (var drivebehaviour in _drivebehaviours)
             {
                 if (drivebehaviour is MonoBehaviour mb && mb.isActiveAndEnabled)

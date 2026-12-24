@@ -664,7 +664,10 @@ namespace realvirtual
         {
             if (forcerefresh || _controllercache == null || _controllercacheframe != Time.frameCount)
             {
-                _controllercache = FindObjectsByType<realvirtualController>();
+                _controllercache = UnityEngine.Resources.FindObjectsOfTypeAll<realvirtualController>()
+                    .Where(controller => controller != null
+                        && controller.gameObject.scene.IsValid())
+                    .ToArray();
                 _controllercacheframe = Time.frameCount;
             }
 
@@ -674,69 +677,74 @@ namespace realvirtual
         //! Gets the realvirtualController belonging to the scene of this component, null if there is none
         private realvirtualController GetControllerForThisScene(realvirtualController[] controllers)
         {
-            realvirtualController found = null;
+            realvirtualController globalController = Global.realvirtualcontroller;
+            if (globalController != null && globalController.gameObject.scene == gameObject.scene)
+                return globalController;
+
+            realvirtualController activeSceneController = null;
             foreach (var controller in controllers)
             {
                 // Entries can be destroyed objects when the cache was built earlier in this frame
                 if (controller == null)
                     continue;
 
-                if (SceneIsAdditive)
-                {
-                    if (controller.gameObject.scene != this.gameObject.scene)
-                    {
-                        found = controller;
-                    }
-                }
-                else
-                {
-                    if (controller.gameObject.scene == this.gameObject.scene)
-                    {
-                        found = controller;
-                    }
-                }
+                if (controller.gameObject.scene == this.gameObject.scene)
+                    return controller;
+
+                if (SceneIsAdditive && controller.gameObject.scene == SceneManager.GetActiveScene())
+                    activeSceneController = controller;
             }
 
-            return found;
+            return activeSceneController;
         }
 
         //! Initialiates the components and gets the reference to the realvirtualController in the scene
         protected void InitGame4Automation()
         {
-         
-            if (this.gameObject.scene != SceneManager.GetActiveScene()) 
-                SceneIsAdditive = true;
-            else
-                SceneIsAdditive = false;
-
+            SceneIsAdditive = gameObject.scene != SceneManager.GetActiveScene();
 
             var controller = GetControllerForThisScene(GetControllers(false));
             if (controller == null)
-            {
-                // The cache can be stale if a controller was created after the cache was built in
-                // this frame - do one fresh search before reporting a missing controller.
                 controller = GetControllerForThisScene(GetControllers(true));
-            }
 
-            // Only overwrite when a controller was found, so an already assigned reference survives
-            // exactly as it did before the cache was introduced.
             if (controller != null)
-                realvirtualController = controller;
+                InitializeWithController(controller);
+
+            if (realvirtualController == null)
+                StartCoroutine(ReportMissingControllerAfterStartup());
+        }
+
+        internal void InitializeWithController(realvirtualController controller)
+        {
+            if (controller == null)
+                return;
+
+            bool sameScene = controller.gameObject.scene == gameObject.scene;
+            bool activeSceneFallback = SceneIsAdditive
+                && controller.gameObject.scene == SceneManager.GetActiveScene();
+            if (!sameScene && !activeSceneFallback)
+                return;
+
+            realvirtualController = controller;
+            if (Name == "")
+                Name = gameObject.name;
+
+            ChangeConnectionMode(controller.Connected);
+        }
+
+        private System.Collections.IEnumerator ReportMissingControllerAfterStartup()
+        {
+            yield return null;
 
             if (realvirtualController == null)
             {
-                Error(
-                    "No realvirtualController found - realvirtualController Script needs to be once inside every Game4Automation Scene");
-                Debug.Break();
-                return;
+                var controller = GetControllerForThisScene(GetControllers(true));
+                if (controller != null)
+                    InitializeWithController(controller);
             }
 
-            if (Name == "")
-            {
-                Name = gameObject.name;
-            }
-
-            ChangeConnectionMode(realvirtualController.Connected);
+            if (realvirtualController == null)
+                Error("No realvirtualController found - realvirtualController Script needs to be once inside every Game4Automation Scene");
         }
 
         protected virtual void AfterAwake()

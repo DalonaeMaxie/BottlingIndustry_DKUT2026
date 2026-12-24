@@ -47,7 +47,8 @@ public class ConnectorEndpoint : MonoBehaviour
         parentCable ??= GetComponentInParent<DynamicCableAssembly>();
         if (gender == PortGender.MalePlug)
         {
-            movablePlugRoot ??= transform;
+            if (movablePlugRoot == null)
+                movablePlugRoot = transform;
             originalPlugParent = movablePlugRoot.parent;
             originalPlugLocalPosition = movablePlugRoot.localPosition;
             originalPlugLocalRotation = movablePlugRoot.localRotation;

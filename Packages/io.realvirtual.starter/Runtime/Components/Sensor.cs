@@ -311,23 +311,28 @@ namespace realvirtual
                 Warning("Sensors which are not using a Raycast need to have a BoxCollider on the same Gameobject as this Sensor script is attached to", this);
             }
      
+            if (AdditionalRayCastLayers == null)
+                AdditionalRayCastLayers = new List<string>();
+
             if (Application.isPlaying)
-            { 
+            {
+                if (realvirtualController == null)
+                {
+                    enabled = false;
+                    return;
+                }
+
                 scale = realvirtualController.Scale;
                 AdditionalRayCastLayers.Add(LayerMask.LayerToName(gameObject.layer));
                 // create line renderer for raycast if not existing
-
                 if (UseRaycast && ShowSensorLinerenderer)
                 {
                     linerenderer = GetComponent<LineRenderer>();
                     if (linerenderer == null)
                         linerenderer = gameObject.AddComponent<LineRenderer>();
                 }
-                
             }
 
-            if (AdditionalRayCastLayers == null)
-                AdditionalRayCastLayers = new List<string>();
             layermask = LayerMask.GetMask(AdditionalRayCastLayers.ToArray());
             _overlapLayerMask = ComputeOverlapMask();
             ShowStatus();
@@ -416,7 +421,7 @@ namespace realvirtual
 
         private void DrawLine()
         {
-            if (ShowSensorLinerenderer)
+            if (ShowSensorLinerenderer && linerenderer != null)
             {
                 linerenderer.enabled = true;
                 List<Vector3> pos = new List<Vector3>();

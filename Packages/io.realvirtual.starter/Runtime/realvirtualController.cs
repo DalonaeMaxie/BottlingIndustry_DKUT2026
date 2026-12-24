@@ -37,6 +37,7 @@ using UnityEngine.Rendering.PostProcessing;
 namespace realvirtual
 {
     [ExecuteAlways]
+    [DefaultExecutionOrder(-10000)]
     //! This object needs to be in every realvirtual scene. It controls main central data (like scale...) and manages main realvirtual settings for the scene.
     [HelpURL("https://doc.realvirtual.io/components-and-scripts/game4automation")]
     public class realvirtualController : realvirtualBehavior, ISceneLoaded, IBeforeAwake, IExcludeFromGLBExport
@@ -877,6 +878,17 @@ namespace realvirtual
          
         }
         
+        private void BindBehaviorsInScene()
+        {
+            var behaviors = UnityEngine.Resources.FindObjectsOfTypeAll<realvirtualBehavior>()
+                .Where(behavior => behavior != null
+                    && behavior.gameObject.scene.IsValid()
+                    && behavior.gameObject.scene == gameObject.scene);
+
+            foreach (var behavior in behaviors)
+                behavior.InitializeWithController(this);
+        }
+
         new void Awake()
         {
             /// Set all UI Elements to standards
@@ -901,6 +913,7 @@ namespace realvirtual
             UpdateConnectionButton();
 
             Global.realvirtualcontroller = this;
+            BindBehaviorsInScene();
             Invoke("ChangeUIEnable", 0.01f);
 
 #if !CMC_VIEWR
@@ -1686,6 +1699,10 @@ namespace realvirtual
         {
             if (!Application.isPlaying)
                 return;
+
+            Global.realvirtualcontroller = this;
+            BindBehaviorsInScene();
+
             Time.timeScale = 1;
             InvokeRepeating("UpdateHierarchy", 1.0F, HierarchyUpdateCycle);
             var obj = GameObject.Find("__MonoContext__");
